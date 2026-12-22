@@ -1,0 +1,121 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  BUILD AN APK FROM A ZIP  (reusable for any Android/Gradle project)
+# ═══════════════════════════════════════════════════════════════════════════
+#
+#  HOW TO USE (first time)
+#   1. Create a GitHub repo.
+#   2. Save THIS file as:   .github/workflows/build-apk-from-zip.yml
+#   3. Upload your project zip to the repo ROOT (same level as ".github").
+#      Do NOT unzip it yourself; the workflow does that.
+#   4. Commit/push. Go to the repo's  Actions  tab → "Build APK from ZIP".
+#      (It also runs on every push; or press "Run workflow" to run by hand.)
+#   5. When it finishes, open the run and download the artifact at the bottom
+#      of the page. Unzip that download once to get the .apk, then install it.
+#
+#  HOW TO REUSE FOR A DIFFERENT PROJECT  (you only ever touch the CONFIG block)
+#   A. New project zip, same repo:
+#        - Upload the new zip, then set  ZIP_FILE  below to its name.
+#          (Leave ZIP_FILE empty ("") and it uses the first .zip it finds in
+#           the repo root, handy if you only ever keep one zip there.)
+#   B. Project fails with "SDK location / platform not found":
+#        - Open the project's app/build.gradle(.kts), find  compileSdk,
+#          and set ANDROID_PLATFORM below to the same number.
+#   C. Project fails with "Unsupported Gradle" / "requires Gradle X":
+#        - Set GRADLE_VERSION to the version in the error message.
+#          (Ignored automatically if the project ships its own ./gradlew.)
+#   D. Project fails with "requires Java 11/17/21":
+#        - Change JAVA_VERSION.
+#   E. Want a release build instead of debug:
+#        - Set BUILD_TASK to  assembleRelease  (needs signing config in the
+#          project, otherwise the release APK will be unsigned/uninstallable).
+#   F. Project has several modules/flavors:
+#        - Set BUILD_TASK to e.g.  :app:assembleFreeDebug
+#   G. Zip contains the project inside a sub-folder (very common):
+#        - Nothing to do. The workflow finds settings.gradle(.kts) by itself.
+#
+#  Everything else below can be left alone.
+# ═══════════════════════════════════════════════════════════════════════════
+
+name: Build APK from ZIP
+
+on:
+  push:
+  workflow_dispatch:
+
+# ───────────────────────────── CONFIG: EDIT ME ──────────────────────────────
+env:
+  ZIP_FILE: "lasertag-lan.zip"   # name of the zip in the repo root ("" = first .zip found)
+  ANDROID_PLATFORM: "36"         # must match the project's compileSdk
+  BUILD_TOOLS: "36.0.0"          # normally "<ANDROID_PLATFORM>.0.0"
+  JAVA_VERSION: "17"             # 17 fits current Android Gradle Plugins
+  GRADLE_VERSION: "8.11.1"       # only used if the project has no gradlew
+  BUILD_TASK: "assembleDebug"    # assembleDebug (installable) | assembleRelease | :app:assembleXyz
+  ARTIFACT_NAME: "app-apk"       # name of the downloadable result
+# ────────────────────────────────────────────────────────────────────────────
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo (gets your zip)
+        uses: actions/checkout@v4
+
+      - name: Extract the zip
+        shell: bash
+        run: |
+          set -e
+          ZIP="$ZIP_FILE"
+          if [ -z "$ZIP" ]; then ZIP="$(ls -1 *.zip 2>/dev/null | head -n1 || true)"; fi
+          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
+            echo "::error::Zip not found. Upload it to the repo root and set ZIP_FILE (currently '$ZIP_FILE')."
+            ls -la
+            exit 1
+          fi
+          echo "Extracting $ZIP"
+          mkdir -p _src
+          unzip -q -o "$ZIP" -d _src
+          SETTINGS="$(find _src -maxdepth 5 \( -name settings.gradle -o -name settings.gradle.kts \) | head -n1)"
+          if [ -z "$SETTINGS" ]; then
+            echo "::error::No settings.gradle(.kts) inside the zip. Is it an Android Gradle project?"
+            find _src -maxdepth 3
+            exit 1
+          fi
+          ROOT="$(dirname "$SETTINGS")"
+          echo "Project root: $ROOT"
+          echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Install Android SDK platform + build-tools
+        shell: bash
+        run: |
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null || true
+          "$SDKM" "platforms;android-${ANDROID_PLATFORM}" "build-tools;${BUILD_TOOLS}"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: ${{ env.GRADLE_VERSION }}
+
+      - name: Build APK
+        shell: bash
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: |
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew "$BUILD_TASK" --no-daemon --stacktrace
+          else
+            gradle "$BUILD_TASK" --no-daemon --stacktrace
+          fi
+
+      - name: Upload APK(s)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.PROJECT_ROOT }}/**/build/outputs/apk/**/*.apk
+          if-no-files-found: error
