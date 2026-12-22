@@ -6,7 +6,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Extract zip
-        run: unzip -o light-duel.zip -d project
+        run: unzip -o LaserTag-Lan.zip -d project
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
