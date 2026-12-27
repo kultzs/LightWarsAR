@@ -1,0 +1,132 @@
+# ═══════════════════════════════════════════════════════════════════════════
+#  BUILD AN UNSIGNED .IPA FROM A ZIP  (reusable for any Xcode / SwiftUI project)
+#  The result is meant to be signed afterwards with ESign / Sideloadly / AltStore.
+# ═══════════════════════════════════════════════════════════════════════════
+#
+#  HOW TO USE (first time)
+#   1. Create a GitHub repo.
+#   2. Save THIS file as:   .github/workflows/build-unsigned-ipa.yml
+#   3. Upload your iOS project zip to the repo ROOT (next to ".github").
+#      Don't unzip it yourself; the workflow does that.
+#   4. Push. Open the repo's  Actions  tab → "Build unsigned IPA".
+#      (Also runs on every push, or press "Run workflow".)
+#   5. Download the artifact at the bottom of the finished run, unzip that
+#      download once, and you have  App-unsigned.ipa  → sign it in ESign.
+#
+#  HOW TO REUSE FOR A DIFFERENT PROJECT  (only touch the CONFIG block)
+#   A. New zip:            set ZIP_FILE to its name ("" = first .zip in the repo root).
+#   B. Wrong scheme built: set SCHEME to the exact scheme name.
+#                          ("" = the first scheme Xcode lists; the log prints all of them.)
+#   C. Project uses XcodeGen (a project.yml and NO .xcodeproj in the zip):
+#                          nothing to do, it is detected and generated automatically.
+#   D. Project uses CocoaPods (has a Podfile): nothing to do, "pod install" runs
+#                          automatically and the .xcworkspace is used.
+#   E. Xcode version errors ("requires Xcode 16"): change XCODE_VERSION, e.g. "16.2".
+#                          ("" = the runner's default Xcode.)
+#   F. Want a Debug build: set CONFIGURATION to Debug.
+#   G. Project is in a sub-folder inside the zip: nothing to do, it's found automatically.
+#
+#  NOTE: "unsigned" means no certificate is used in this build. ESign still needs
+#  YOUR OWN certificate (.p12) + provisioning profile (.mobileprovision) to sign it.
+# ═══════════════════════════════════════════════════════════════════════════
+
+name: Build unsigned IPA
+
+on:
+  push:
+  workflow_dispatch:
+
+# ───────────────────────────── CONFIG: EDIT ME ──────────────────────────────
+env:
+  ZIP_FILE: ""                  # zip in the repo root ("" = first .zip found)
+  SCHEME: ""                    # Xcode scheme ("" = first one found)
+  CONFIGURATION: "Release"      # Release | Debug
+  XCODE_VERSION: ""             # e.g. "16.2" ("" = runner default)
+  IPA_NAME: "App-unsigned"      # output file name (without .ipa)
+  ARTIFACT_NAME: "unsigned-ipa" # name of the downloadable result
+# ────────────────────────────────────────────────────────────────────────────
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repo (gets your zip)
+        uses: actions/checkout@v4
+
+      - name: Pick Xcode version
+        if: env.XCODE_VERSION != ''
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+
+      - name: Extract the zip
+        shell: bash
+        run: |
+          set -e
+          ZIP="$ZIP_FILE"
+          if [ -z "$ZIP" ]; then ZIP="$(ls -1 *.zip 2>/dev/null | head -n1 || true)"; fi
+          if [ -z "$ZIP" ] || [ ! -f "$ZIP" ]; then
+            echo "::error::Zip not found. Upload it to the repo root and set ZIP_FILE (currently '$ZIP_FILE')."
+            ls -la; exit 1
+          fi
+          mkdir -p _src
+          unzip -q -o "$ZIP" -d _src
+          # project root = folder holding project.yml, a Podfile, or an .xcodeproj
+          HIT="$(find _src -maxdepth 5 \( -name project.yml -o -name Podfile -o -name '*.xcodeproj' \) -not -path '*/Pods/*' | head -n1)"
+          if [ -z "$HIT" ]; then
+            echo "::error::No .xcodeproj, project.yml or Podfile inside the zip."
+            find _src -maxdepth 3; exit 1
+          fi
+          ROOT="$(dirname "$HIT")"
+          echo "Project root: $ROOT"
+          echo "PROJECT_ROOT=$ROOT" >> "$GITHUB_ENV"
+
+      - name: Generate project (XcodeGen) / install pods if needed
+        shell: bash
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: |
+          set -e
+          if [ -f project.yml ] && ! ls -d *.xcodeproj >/dev/null 2>&1; then
+            brew install xcodegen
+            xcodegen generate
+          fi
+          if [ -f Podfile ]; then pod install; fi
+
+      - name: Build without signing
+        shell: bash
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: |
+          set -e
+          if ls -d *.xcworkspace >/dev/null 2>&1; then
+            TARGET=(-workspace "$(ls -d *.xcworkspace | head -n1)")
+          else
+            TARGET=(-project "$(ls -d *.xcodeproj | head -n1)")
+          fi
+          echo "Available schemes:"; xcodebuild "${TARGET[@]}" -list
+          S="$SCHEME"
+          if [ -z "$S" ]; then
+            S="$(xcodebuild "${TARGET[@]}" -list -json | jq -r '(.workspace // .project).schemes[0]')"
+          fi
+          echo "Building scheme: $S"
+          xcodebuild "${TARGET[@]}" -scheme "$S" -configuration "$CONFIGURATION" \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PWD/_dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package .ipa
+        shell: bash
+        working-directory: ${{ env.PROJECT_ROOT }}
+        run: |
+          set -e
+          APP="$(find _dd/Build/Products -maxdepth 2 -name '*.app' -path '*iphoneos*' | head -n1)"
+          if [ -z "$APP" ]; then echo "::error::No .app produced"; exit 1; fi
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry "$GITHUB_WORKSPACE/${IPA_NAME}.ipa" Payload
+          ls -la "$GITHUB_WORKSPACE/${IPA_NAME}.ipa"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: ${{ env.IPA_NAME }}.ipa
+          if-no-files-found: error
