@@ -38,8 +38,8 @@ on:
 
 # ───────────────────────────── CONFIG: EDIT ME ──────────────────────────────
 env:
-  ZIP_FILE: ""                  # zip in the repo root ("" = first .zip found)
-  SCHEME: ""                    # Xcode scheme ("" = first one found)
+  ZIP_FILE: "lasertag-ios.zip"     # zip in the repo root ("" = first .zip found)
+  SCHEME: "LaserTagLAN"                 # Xcode scheme ("" = first one found)
   CONFIGURATION: "Release"      # Release | Debug
   XCODE_VERSION: ""             # e.g. "16.2" ("" = runner default)
   IPA_NAME: "App-unsigned"      # output file name (without .ipa)
