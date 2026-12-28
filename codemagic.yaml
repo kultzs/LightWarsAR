@@ -68,5 +68,9 @@ workflows:
           cp -R "$APP" Payload/
           zip -qry "$CM_BUILD_DIR/${IPA_NAME}.ipa" Payload
           ls -la "$CM_BUILD_DIR/${IPA_NAME}.ipa"
+          # Same file inside a .zip: iPhone Safari downloads a zip normally, while a bare .ipa link
+          # can show "0 KB". Tap the zip in the Files app to get the .ipa back.
+          cd "$CM_BUILD_DIR" && zip -q "${IPA_NAME}-ipa.zip" "${IPA_NAME}.ipa"
     artifacts:
       - App-unsigned.ipa
+      - App-unsigned-ipa.zip
